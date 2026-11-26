@@ -10,6 +10,11 @@
     "description": "判断模型（必选，不回退）",
     "_special": "select_provider"
   },
+  "bot_name": {
+    "type": "string",
+    "default": "子月",
+    "description": "机器人称呼（用于判断模型的第一人称视角）"
+  },
   "include_private": {
     "type": "bool",
     "default": false,
@@ -34,6 +39,16 @@
     "type": "bool",
     "default": false,
     "description": "向正常对话注入当前用户参考资料"
+  },
+  "recent_expire_days": {
+    "type": "int",
+    "default": 14,
+    "description": "近况有效天数（0～365；0 表示不过期，过期后不注入提示词）"
+  },
+  "web_allow_write": {
+    "type": "bool",
+    "default": true,
+    "description": "允许后台 WebUI 执行管理操作（立即结算、编辑/删除画像、调分、重置心境）"
   },
   "group_operator_qq": {
     "type": "string",
