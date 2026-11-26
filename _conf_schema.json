@@ -1,0 +1,48 @@
+{
+  "enabled": {
+    "type": "bool",
+    "default": false,
+    "description": "启用分析（会发送对话纯文本和用户 ID）"
+  },
+  "judge_provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "判断模型（必选，不回退）",
+    "_special": "select_provider"
+  },
+  "include_private": {
+    "type": "bool",
+    "default": false,
+    "description": "把私聊计入同一个全局队列（确认告知后开启）"
+  },
+  "batch_rounds": {
+    "type": "int",
+    "default": 20,
+    "description": "全局每批对话轮数（1～40）"
+  },
+  "max_wait_minutes": {
+    "type": "int",
+    "default": 30,
+    "description": "未满一批最长等待分钟数（1～120）"
+  },
+  "shadow": {
+    "type": "bool",
+    "default": true,
+    "description": "影子模式：发送请求但不写入判断结果"
+  },
+  "inject_context": {
+    "type": "bool",
+    "default": false,
+    "description": "向正常对话注入当前用户参考资料"
+  },
+  "group_operator_qq": {
+    "type": "string",
+    "default": "",
+    "description": "群内管理指令专用 QQ 号（只允许该账号；留空禁用）"
+  },
+  "full_score_uid": {
+    "type": "string",
+    "default": "",
+    "description": "固定满分的用户 ID（留空关闭；不授予管理权限）"
+  }
+}

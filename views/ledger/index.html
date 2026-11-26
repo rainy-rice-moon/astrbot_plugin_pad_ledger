@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PAD 互动账本</title>
+<style>
+:root{color-scheme:light;--bg:#f0f6fc;--panel:#fff;--soft:#e9f3ff;--ink:#142c46;--muted:#4c637d;--line:#cdddee;--accent:#175bb4;--shadow:0 8px 28px #16467514}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101a2b;--panel:#17253a;--soft:#1d3553;--ink:#e7f1ff;--muted:#b2c4dd;--line:#354c68;--accent:#9bc8ff;--shadow:0 8px 28px #0003}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}.wrap{max-width:1120px;margin:auto;padding:clamp(14px,4vw,40px)}.hero,.summary,article{border:1px solid var(--line);border-radius:18px;background:var(--panel);box-shadow:var(--shadow)}.hero{padding:clamp(18px,4vw,30px);background:linear-gradient(135deg,var(--soft),var(--panel));margin-bottom:18px}h1{font-size:clamp(26px,5vw,36px);margin:6px 0}h2,h3,p{margin:0}.eyebrow{color:var(--accent);font-weight:700;font-size:13px}.muted{color:var(--muted);font-size:13px}.summary{padding:16px;margin-bottom:24px}.metrics,.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.metric{padding:12px;border-radius:12px;background:var(--soft)}.metric strong{display:block;font-size:21px;font-variant-numeric:tabular-nums}.bar,.nav,.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.bar{margin-bottom:8px}.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}article{padding:15px;min-width:0;overflow-wrap:anywhere}.card-head{margin-bottom:10px}.score{padding:3px 8px;background:var(--soft);color:var(--accent);border-radius:9px;font-weight:700;white-space:nowrap}article p{white-space:pre-wrap;margin-top:6px}.nav{justify-content:center;margin:18px 0 0}button{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--accent);cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}#info{margin:0 0 12px;min-height:1.55em}#info[data-error]{font-weight:700}.empty{padding:16px;border:1px dashed var(--line);border-radius:12px}@media(max-width:380px){.summary{padding:10px}.metric{padding:8px}}
+</style>
+</head>
+<body><div class="wrap">
+<header class="hero"><p class="eyebrow">PAD · 管理员只读</p><h1>互动账本</h1><p class="muted">查看全局心境和按会话保存的画像。请勿转发会话资料。</p></header>
+<section class="summary" aria-label="全局心境"><div class="metrics">
+<div class="metric"><span class="muted">愉悦度</span><strong id="p">—</strong></div><div class="metric"><span class="muted">激活度</span><strong id="a">—</strong></div><div class="metric"><span class="muted">支配感</span><strong id="d">—</strong></div>
+</div></section>
+<section aria-labelledby="profiles"><div class="bar"><h2 id="profiles">会话画像</h2><button type="button" id="refresh">刷新数据</button></div>
+<p id="info" class="muted" role="status">正在连接后台…</p><div id="rows" class="grid"></div>
+<nav class="nav" aria-label="画像分页"><button type="button" id="prev" disabled>上一页</button><span id="page" class="muted">第 1 页</span><button type="button" id="next" disabled>下一页</button></nav>
+</section></div>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<script>
+const el = id => document.getElementById(id);
+const info = el('info'), rows = el('rows'), prev = el('prev'), next = el('next'), refresh = el('refresh');
+let page = 1, total = 0, size = 20, busy = false;
+function add(parent, tag, text, cls) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (cls) node.className = cls;
+  parent.appendChild(node);
+}
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('后台响应超时')), ms);
+  })]).finally(() => clearTimeout(timer));
+}
+function updateButtons() {
+  refresh.disabled = busy;
+  prev.disabled = busy || page <= 1;
+  next.disabled = busy || page * size >= total;
+}
+async function load(target = page, first = false) {
+  if (busy) return;
+  busy = true;
+  updateButtons();
+  info.removeAttribute('data-error');
+  info.textContent = '正在加载账本…';
+  try {
+    const bridge = window.AstrBotPluginView;
+    if (!bridge) throw new Error('未连接 AstrBot 后台');
+    await withTimeout(bridge.ready(), 5000);
+    let data;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        data = await withTimeout(bridge.apiGet('profiles/' + target), first && attempt === 0 ? 2500 : 8000);
+        break;
+      } catch (e) {
+        if (!first || attempt > 0) throw e;
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+    }
+    const cards = document.createDocumentFragment();
+    for (const r of data.rows) {
+      const card = document.createElement('article');
+      const head = document.createElement('div');
+      head.className = 'card-head';
+      add(head, 'h3', `${r.platform} / ${r.uid}`);
+      add(head, 'span', `好感度 ${r.score}/100`, 'score');
+      card.appendChild(head);
+      add(card, 'p', `画像：${r.profile || '暂无'}`);
+      add(card, 'p', `近况：${r.recent || '暂无'}`);
+      const scope = document.createElement('details');
+      scope.className = 'muted';
+      add(scope, 'summary', '会话标识');
+      add(scope, 'p', r.scope);
+      card.appendChild(scope);
+      cards.appendChild(card);
+    }
+    if (!data.rows.length) add(cards, 'p', data.total ? '这一页没有画像。' : '还没有已保存的画像。', 'empty muted');
+    page = data.page;
+    total = data.total;
+    size = data.size;
+    rows.replaceChildren(cards);
+    ['p', 'a', 'd'].forEach((id, i) => {
+      const value = Number(data.mood[i]);
+      el(id).textContent = (value >= 0 ? '+' : '') + value.toFixed(2);
+    });
+    el('page').textContent = `第 ${page} / ${Math.max(1, Math.ceil(total / size))} 页`;
+    info.textContent = `共 ${total} 条会话记录`;
+  } catch (e) {
+    info.setAttribute('data-error', '');
+    info.textContent = '加载失败：' + String(e.message || e) + '。可点「刷新数据」重试。';
+  } finally {
+    busy = false;
+    updateButtons();
+  }
+}
+prev.onclick = () => { if (page > 1) void load(page - 1); };
+next.onclick = () => { if (page * size < total) void load(page + 1); };
+refresh.onclick = () => { void load(); };
+function start() { setTimeout(() => { void load(1, true); }, 0); }
+if (document.readyState === 'complete') start();
+else window.addEventListener('load', start, { once: true });
+</script>
+</body>
+</html>
