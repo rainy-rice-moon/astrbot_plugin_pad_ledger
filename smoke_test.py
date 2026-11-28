@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as d:
     owner = ('qq', '123')
     assert db.score(owner) == 50 and db.apply('batch1', rows, v, now=50000)
     assert not db.apply('batch1', rows, v, now=50000) and db.apply('batch2', rows, v, now=50001)
-    assert db.score(owner) == 51 and db.note(owner, 'group') == (None, None) and db.note(owner, 'private')[1] == '在聊笔记'
+    assert db.score(owner) == 51 and db.note(owner, 'group') == ('偏好 Obsidian', '在聊笔记') and db.note(owner, 'private')[1] == '在聊笔记'
     assert abs(db.mood(60801)[0] - 0.0875) < 0.0001
     # Recent expiry check
     assert db.note(owner, 'private', recent_expire_days=14, now=50000 + 15 * 86400) == ('偏好 Obsidian', None)
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory() as d:
     assert db.note(('qq', '456'), 'scope') == (None, '问我还记不记得恐龙鱼')
 
     # Search, chat_type filter, update_note, delete_note, set_score, reset_mood, export
-    cnt, filtered = db.profiles_page(q='恐龙鱼', chat_type='group')
+    cnt, filtered = db.profiles_page(q='恐龙鱼')
     assert cnt == 1 and filtered[0]['uid'] == '456'
     db.update_note('qq', '456', 'scope', '新画像', '新近况', now=60010)
     assert db.note(('qq', '456'), 'scope') == ('新画像', '新近况')
@@ -165,3 +165,29 @@ with tempfile.TemporaryDirectory() as d:
     assert describe_mood(0.5, 0.3, 0.2) == '兴奋活跃'
     db.db.close()
 print('PASS: legacy v0.4.7 migration, partial opt-out, users_page, search/filter, admin mutations, export')
+
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'legacy.db'
+    db=Ledger(path)
+    with db.db:
+        db.db.executemany('INSERT INTO notes VALUES (?,?,?,?,?,?,?,?)',[
+            ('qq','123','g1','旧画像','旧近况',100,100,'group'),
+            ('qq','123','g2','新画像',None,120,0,'group'),
+            ('qq','123','dm',None,'私聊新近况',110,110,'private'),
+        ])
+    db.db.close()
+    db=Ledger(path)
+    for scope in ('g1','g2','dm','new-group'):
+        assert db.note(('qq','123'),scope)==('新画像','私聊新近况')
+    assert db.note(('other','123'),'dm')==(None,None)
+    assert db.profiles_page()[0]==1 and len(db.export_all()['notes'])==1
+    assert db.profiles_page()[1][0]['recent_updated_at']==110
+    assert db.apply('cross',rows,v,now=50000)
+    assert db.note(('qq','123'),'g2')==('偏好 Obsidian','在聊笔记')
+    assert db.profiles_page()[0]==1
+    db.db.close()
+    db=Ledger(path)
+    db.opt_out(('qq','123'))
+    assert db.profiles_page()[0]==0
+    db.db.close()
+print('PASS: legacy deduplication, group/private sharing, export and opt-out')

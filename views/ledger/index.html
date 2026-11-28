@@ -807,7 +807,7 @@ dialog::backdrop {
       <div>
         <p class="eyebrow">PAD · 互动账本控制台</p>
         <h1>PAD 心境与互动账本</h1>
-        <p class="muted">查看全局心境、队列运行状态、用户好感度与按会话隔离的画像。请勿转发会话隐私资料。</p>
+        <p class="muted">查看全局心境、队列运行状态、用户好感度与按账号合并的画像。请勿转发会话隐私资料。</p>
       </div>
       <div class="actions">
         <button type="button" class="btn" id="btn-refresh">刷新</button>
@@ -852,7 +852,7 @@ dialog::backdrop {
   <main class="workspace card-box">
     <div class="tabs" role="tablist" aria-label="账本视图">
       <button type="button" class="tab" role="tab" id="tab-notes" aria-selected="true">
-        会话画像 <span class="tab-count" id="cnt-notes">0</span>
+        用户画像 <span class="tab-count" id="cnt-notes">0</span>
       </button>
       <button type="button" class="tab" role="tab" id="tab-users" aria-selected="false">
         用户好感榜 <span class="tab-count" id="cnt-users">0</span>
@@ -869,11 +869,6 @@ dialog::backdrop {
       </div>
       <select id="select-platform" aria-label="按平台筛选">
         <option value="">全部平台</option>
-      </select>
-      <select id="select-chattype" aria-label="按会话类型筛选">
-        <option value="">全部类型</option>
-        <option value="group">仅群聊</option>
-        <option value="private">仅私聊</option>
       </select>
       <select id="select-sort" aria-label="排序方式"></select>
       <select id="select-size" aria-label="每页条数">
@@ -892,7 +887,7 @@ dialog::backdrop {
 
     <div class="info-bar">
       <span class="muted" id="info" role="status">正在连接后台…</span>
-      <span class="faint" id="shortcut-hint">提示：点击 UID 可复制，点击会话色标可筛选同会话，支持 ← / → 翻页</span>
+      <span class="faint" id="shortcut-hint">提示：点击 UID 可复制，支持 ← / → 翻页</span>
     </div>
 
     <div id="list" class="grid"></div>
@@ -913,7 +908,7 @@ dialog::backdrop {
 <dialog id="dlg-note">
   <form id="form-note">
     <div class="dlg-body">
-      <h3>编辑会话画像</h3>
+      <h3>编辑用户画像</h3>
       <p class="muted" id="dlg-note-target" style="margin-bottom:12px;"></p>
       <div class="form-row">
         <label for="edit-profile"><span>画像（留空则清除）</span><span id="cnt-profile">0 / 50</span></label>
@@ -923,7 +918,7 @@ dialog::backdrop {
         <label for="edit-recent"><span>近况（留空则清除）</span><span id="cnt-recent">0 / 20</span></label>
         <input type="text" id="edit-recent" maxlength="20" placeholder="例如：刚聊完笔记工具">
       </div>
-      <p class="faint">若画像与近况都留空，保存后将直接移除该条会话记录。</p>
+      <p class="faint">若画像与近况都留空，保存后将直接移除该用户档案。</p>
     </div>
     <div class="dlg-foot">
       <button type="button" class="btn" id="dlg-note-cancel">取消</button>
@@ -978,8 +973,6 @@ const state = {
   total: 0,
   q: '',
   platform: '',
-  chatType: '',
-  scope: '',
   sortNotes: 'updated',
   sortUsers: 'score_desc',
   busy: false,
@@ -1071,11 +1064,7 @@ function formatRelTime(ts) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function scopeColor(scope) {
-  let h = 0;
-  for (let i = 0; i < scope.length; i++) h = (h * 31 + scope.charCodeAt(i)) % 360;
-  return `hsl(${h}, 68%, 48%)`;
-}
+
 
 function scoreTier(score, locked) {
   if (locked) return { badge: 'tier-locked', fill: 'tier-locked-fill', label: `🔒 ${score}/100` };
@@ -1204,7 +1193,7 @@ function syncSortOptions() {
   const isUsers = state.tab === 'users';
   sel.classList.toggle('hidden', !isNotes && !isUsers);
   el('select-platform').classList.toggle('hidden', !isNotes && !isUsers);
-  el('select-chattype').classList.toggle('hidden', !isNotes);
+
 
   sel.replaceChildren();
   const opts = isNotes
@@ -1217,7 +1206,6 @@ function syncSortOptions() {
     : [
         ['score_desc', '好感度 高→低'],
         ['score_asc', '好感度 低→高'],
-        ['notes_desc', '按会话数 高→低'],
         ['updated', '按最近更新'],
         ['uid', '按用户 ID'],
       ];
@@ -1232,9 +1220,7 @@ function renderFilterChips() {
   const wrap = el('filter-chips');
   wrap.replaceChildren();
   const chips = [];
-  if (state.scope && state.tab === 'notes') {
-    chips.push({ label: `同会话 #${state.scope.slice(0, 8)}`, clear: () => { state.scope = ''; state.page = 1; void load(); } });
-  }
+
   if (state.q) {
     chips.push({ label: `关键词：${state.q}`, clear: () => { state.q = ''; el('input-search').value = ''; el('btn-clear-search').classList.add('hidden'); state.page = 1; void load(); } });
   }
@@ -1285,7 +1271,7 @@ function renderNotes(rows) {
     fill.style.width = `${Math.max(0, Math.min(100, r.score))}%`;
 
     const profBox = addNode(card, 'div', '', 'field-block');
-    addNode(profBox, 'div', '会话画像', 'field-label');
+    addNode(profBox, 'div', '用户画像', 'field-label');
     if (r.profile) {
       addNode(profBox, 'p', r.profile, 'field-text');
     } else {
@@ -1307,22 +1293,6 @@ function renderNotes(rows) {
     const foot = addNode(card, 'div', '', 'card-foot');
     const sg = addNode(foot, 'div', '', 'scope-group');
 
-    const scopeBtn = addNode(sg, 'button', '', 'scope-tag');
-    scopeBtn.type = 'button';
-    scopeBtn.title = '点击只看该会话的全部记录';
-    const sw = addNode(scopeBtn, 'span', '', 'scope-swatch');
-    sw.style.background = scopeColor(r.scope);
-    scopeBtn.appendChild(document.createTextNode('#' + r.scope.slice(0, 8)));
-    scopeBtn.onclick = () => {
-      state.scope = state.scope === r.scope ? '' : r.scope;
-      state.page = 1;
-      void load();
-    };
-
-    const copyScope = addNode(sg, 'button', '复制哈希', 'btn sm');
-    copyScope.type = 'button';
-    copyScope.onclick = () => copyText(r.scope, '会话哈希');
-
     addNode(sg, 'span', formatRelTime(r.updated_at), 'faint');
 
     if (state.canWrite) {
@@ -1333,11 +1303,11 @@ function renderNotes(rows) {
       const delBtn = addNode(ops, 'button', '删除', 'btn sm danger');
       delBtn.type = 'button';
       delBtn.onclick = () => openConfirm(
-        '删除会话画像',
-        `确定要删除 ${r.platform} / ${r.uid} 在会话 #${r.scope.slice(0, 8)} 的画像与近况吗？好感度不会被修改。`,
+        '删除用户画像',
+        `确定要删除 ${r.platform} / ${r.uid} 的画像与近况吗？好感度不会被修改。`,
         async () => {
           await apiPost('note/delete', { platform: r.platform, uid: r.uid, scope: r.scope });
-          showToast('已删除该条会话记录');
+          showToast('已删除该用户档案');
           await load();
         }
       );
@@ -1347,9 +1317,9 @@ function renderNotes(rows) {
   }
 
   if (!rows.length) {
-    const msg = state.q || state.platform || state.scope || state.chatType
-      ? '没有符合当前筛选条件的会话画像。'
-      : '还没有已保存的会话画像。' + (state.status && state.status.shadow ? '（当前处于影子模式，不会写入新记录）' : '');
+    const msg = state.q || state.platform
+      ? '没有符合当前筛选条件的用户画像。'
+      : '还没有已保存的用户画像。' + (state.status && state.status.shadow ? '（当前处于影子模式，不会写入新记录）' : '');
     addNode(frag, 'div', msg, 'empty-state');
   }
 
@@ -1389,7 +1359,6 @@ function renderUsers(rows) {
       viewNotes.onclick = () => {
         state.tab = 'notes';
         state.q = u.uid;
-        state.scope = '';
         state.page = 1;
         el('input-search').value = u.uid;
         el('btn-clear-search').classList.remove('hidden');
@@ -1473,8 +1442,6 @@ async function load(first = false) {
     let endpoint = 'profiles';
     if (state.tab === 'notes') {
       if (state.platform) params.set('platform', state.platform);
-      if (state.scope) params.set('scope', state.scope);
-      if (state.chatType) params.set('chat_type', state.chatType);
       params.set('sort', state.sortNotes);
       endpoint = 'profiles';
     } else if (state.tab === 'users') {
@@ -1505,7 +1472,7 @@ async function load(first = false) {
     else if (state.tab === 'users') renderUsers(rows);
     else renderOptout(rows);
 
-    const labelMap = { notes: '条会话记录', users: '位用户', optout: '位已退出用户' };
+    const labelMap = { notes: '条用户档案', users: '位用户', optout: '位已退出用户' };
     el('info').textContent = `当前列表共 ${state.total} ${labelMap[state.tab]}`;
   } catch (err) {
     const msg = String((err && err.message) || err || '未知错误');
@@ -1521,7 +1488,7 @@ async function load(first = false) {
 /* Dialog helpers */
 function openNoteDialog(r) {
   editingNote = r;
-  el('dlg-note-target').textContent = `${r.platform} / ${r.uid} · 会话 #${r.scope.slice(0, 8)}`;
+  el('dlg-note-target').textContent = `${r.platform} / ${r.uid}`;
   el('edit-profile').value = r.profile || '';
   el('edit-recent').value = r.recent || '';
   updateNoteCounters();
@@ -1646,12 +1613,6 @@ el('select-platform').onchange = e => {
   void load();
 };
 
-el('select-chattype').onchange = e => {
-  state.chatType = e.target.value;
-  state.page = 1;
-  void load();
-};
-
 el('select-sort').onchange = e => {
   if (state.tab === 'notes') state.sortNotes = e.target.value;
   else state.sortUsers = e.target.value;
@@ -1708,7 +1669,7 @@ el('form-note').onsubmit = async e => {
       recent: recent || null,
     });
     el('dlg-note').close();
-    showToast(profile || recent ? '已保存会话画像' : '已清除空记录');
+    showToast(profile || recent ? '已保存用户画像' : '已清除空记录');
     await load();
   } catch (err) {
     showToast('保存失败：' + String((err && err.message) || err));
