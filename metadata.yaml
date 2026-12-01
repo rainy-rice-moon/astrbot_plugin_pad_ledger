@@ -1,7 +1,7 @@
 name: astrbot_plugin_pad_ledger
 display_name: PAD 心境与互动账本
 desc: 全局批量判断心境、好感度与统一用户画像；批量账本与可视化管理面板。
-version: v2.0.1
+version: v2.0
 author: qyhg
 astrbot_version: '>=4.29.4'
 repo: https://github.com/rainy-rice-moon/astrbot_plugin_pad_ledger

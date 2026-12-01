@@ -161,6 +161,7 @@ with tempfile.TemporaryDirectory() as d:
     assert reset_info['values'] == [0.0, 0.0, 0.0] and reset_info['label'] == '平稳中性'
     exported = db.export_all(now=60020)
     assert exported['stats']['optout'] == 1 and len(exported['users']) >= 2
+    assert '当前对话角色' in SYSTEM and 'bot_reply 的发言者' in SYSTEM
     assert '小鲸鱼' in build_system_prompt('小鲸鱼')
     assert describe_mood(0.5, 0.3, 0.2) == '兴奋活跃'
     db.db.close()
@@ -191,3 +192,171 @@ with tempfile.TemporaryDirectory() as d:
     assert db.profiles_page()[0]==0
     db.db.close()
 print('PASS: legacy deduplication, group/private sharing, export and opt-out')
+
+# 7. Persistent, independent locks and the settings override.
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / 'locks.db'
+    owner, other = ('qq', '123'), ('other', '123')
+    db = Ledger(path)
+    db.set_score(*owner, 73)
+    db.update_note(*owner, 'user', '手工画像', '旧近况')
+    db.set_lock(owner, 'score', True)
+    db.set_lock(owner, 'profile', True)
+    assert db.apply('locked', rows, v, now=50000)
+    assert db.score(owner) == 73 and db.note(owner, 'user') == ('手工画像', '在聊笔记')
+    assert db.set_score(*owner, 99) == (73, True)
+    assert db.update_note(*owner, 'user', '试图改写', '新近况')['profile'] == '手工画像'
+    assert not db.delete_note(*owner, 'user')
+    assert not db.score_locked(other) and not db.profile_locked(other)
+    for item in (db.profiles_page()[1][0], db.users_page()[1][0], db.export_all()['notes'][0]):
+        assert item['locked'] and item['profile_locked'] and item['score'] == 73
+    db.db.close()
+    db = Ledger(path, full_score_uid='123', fixed_profile_uid='123', fixed_profile='配置画像')
+    assert db.note(owner, 'user')[0] == '手工画像' and db.score(owner) == 73
+    db.set_lock(owner, 'score', False)
+    assert db.apply('score-only', rows, v, now=50001)
+    assert db.score(owner) == 74 and db.note(owner, 'user')[0] == '手工画像'
+    db.set_lock(owner, 'profile', False)
+    assert db.apply('unlocked', rows, v, now=50002)
+    assert db.note(owner, 'user')[0] == '偏好 Obsidian'
+    assert db.score(other) == 100 and db.note(other, 'user')[0] == '配置画像'
+    db.set_lock(other, 'score', False)
+    db.set_lock(other, 'profile', False)
+    assert db.score(other) == 50 and db.note(other, 'user')[0] == '配置画像'
+    db.opt_out(owner)
+    assert db.note(owner, 'user') == (None, None) and db.score(owner) == 50
+    assert db.lock_overrides(owner) == (None, None)
+    try:
+        db.set_lock(owner, 'score', True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('opt-out allowed lock')
+    db.db.close()
+print('PASS: independent locks, configuration overrides, persistence, opt-out')
+
+with tempfile.TemporaryDirectory() as d:
+    db = Ledger(Path(d) / 'repeat.db')
+    owner = ('qq', '123')
+    db.set_score(*owner, 61)
+    db.update_note(*owner, 'user', '历史画像', None)
+    db.full_score_uid = db.fixed_profile_uid = '123'
+    db.fixed_profile = '配置画像'
+    db.set_lock(owner, 'score', True)
+    db.set_lock(owner, 'profile', True)
+    assert db.lock_overrides(owner) == (None, None)
+    assert db.score(owner) == 100 and db.note(owner, 'user')[0] == '配置画像'
+    assert db.db.execute('SELECT score FROM users').fetchone()[0] == 61
+    assert db.db.execute('SELECT profile FROM notes').fetchone()[0] == '历史画像'
+    db.set_lock(owner, 'score', False)
+    assert db.score(owner) == 61
+    db.opt_out(owner)
+    try:
+        db.update_note(*owner, 'user', '资料', None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('opt-out note write allowed')
+    assert db.db.execute('SELECT COUNT(*) FROM notes').fetchone()[0] == 0
+    db.db.close()
+print('PASS: repeated lock is idempotent, historical score survives unlock, opted-out write blocked')
+
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / 'manual-mood.db'
+    db = Ledger(path)
+    assert db.set_mood(1, -1, .4, now=100)['values'] == [1, -1, .4]
+    for bad in (True, None, '.5', float('nan'), float('inf'), 1.001, -(10**1000)):
+        try:
+            db.set_mood(0, bad, 0, now=101)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid PAD accepted')
+    assert db.mood(10900) == (.5, -.5, .2)
+    db.db.close()
+    db = Ledger(path)
+    assert db.mood(10900) == (.5, -.5, .2)
+    assert db.apply('after-manual', rows, v, now=10900)
+    assert db.mood(10900) != (.5, -.5, .2)
+    assert db.reset_mood(now=10901)['values'] == [0, 0, 0]
+    db.db.close()
+print('PASS: manual PAD validation, persistence, decay, later settlement and reset')
+
+# 8. Regression tests: search accuracy, users_page note search, stats parity, chat_type & uid sort
+with tempfile.TemporaryDirectory() as d:
+    db = Ledger(Path(d) / 'regress.db', fixed_profile_uid='200', fixed_profile='固定档案用户')
+    assert db.apply('b1', rows, v, now=70000)
+    db.set_score('qq', '200', 88, now=70001)
+    # Searching 'user' or 'u' must not match unrelated records
+    assert db.profiles_page(q='user')[0] == 0
+    assert db.profiles_page(q='Obsidian')[0] == 1
+    # users_page also searches profile & recent
+    assert db.users_page(q='Obsidian')[0] == 1
+    assert db.users_page(q='固定档案')[0] == 1
+    # stats matches profiles_page & users_page (including fixed_profile-only user 200)
+    st = db.stats()
+    assert st['notes'] == db.profiles_page()[0] == 2
+    assert st['users'] == db.users_page()[0] == 2
+    # apply records latest evidence chat_type
+    p_rows = db.profiles_page(q='123')[1]
+    assert p_rows[0]['chat_type'] == 'private'
+    # uid sort orders by uid
+    uid_sorted = [r['uid'] for r in db.profiles_page(sort='uid')[1]]
+    assert uid_sorted == ['123', '200']
+    db.db.close()
+print('PASS: search precision, users_page profile search, stats parity, chat_type & uid sort')
+
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / 'overlay.db'
+    owner = ('qq', '123')
+    db = Ledger(path)
+    db.update_note(*owner, 'user', '原始画像', '原始近况')
+    db.db.close()
+    db = Ledger(path, fixed_profile_uid='123', fixed_profile='配置画像')
+    assert db.update_note(*owner, 'user', '不应覆盖', '后台近况')['profile'] == '配置画像'
+    mixed = dict(pad=result['pad'], users=[dict(u, notes=[
+        dict(session='s1',profile=None,recent='群里聊笔记',evidence=['m1']),
+        dict(session='s2',profile='未采纳的画像',recent=None,evidence=['m2']),
+    ])])
+    assert db.apply('mixed', rows, validate(json.dumps(mixed),rows),now=70002)
+    assert db.profiles_page()[1][0]['chat_type'] == 'group'
+    db.db.close()
+    db = Ledger(path)
+    assert db.note(owner, 'user') == ('原始画像', '群里聊笔记')
+    db.db.close()
+print('PASS: profile override stays separate from stored profile; source reflects accepted notes')
+
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / 'remarks.db'
+    owner, other = ('qq', '123'), ('other', '123')
+    db = Ledger(path)
+    db.update_note(*owner, 'user', '原画像', '原近况')
+    db.set_lock(owner, 'profile', True)
+    db.set_score(*other, 70)
+    assert db.set_remark(owner, '  昵称 Alpha  ') == '昵称 Alpha'
+    assert db.profiles_page(q='alpha')[1][0]['remark'] == '昵称 Alpha'
+    assert db.users_page(q='昵称')[0] == 1
+    assert db.users_page(platform='other')[1][0]['remark'] is None
+    assert db.note(owner, 'user') == ('原画像', '原近况')
+    for bad in (None, 'x'*51, '两\n行'):
+        try:
+            db.set_remark(owner, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid remark accepted')
+    db.db.close()
+    db = Ledger(path)
+    assert db.users_page(q='昵称')[0] == 1
+    assert db.set_remark(owner, '') == '' and db.users_page(q='昵称')[0] == 0
+    db.set_remark(owner, '再次备注')
+    db.opt_out(owner)
+    assert db.db.execute('SELECT COUNT(*) FROM user_remarks').fetchone()[0] == 0
+    try:
+        db.set_remark(owner, '不应恢复')
+    except LookupError:
+        pass
+    else:
+        raise AssertionError('remark accepted for opted-out account')
+    db.db.close()
+print('PASS: remarks, search, account isolation, persistence, removal and opt-out')

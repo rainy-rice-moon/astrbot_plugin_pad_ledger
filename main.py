@@ -83,7 +83,7 @@ class PadLedger(Star):
         self.provider = str(self.cfg.get('judge_provider_id') or '').strip()
         self.active = bool(self.cfg.get('enabled', False) and self.provider)
         self.allow_private = bool(self.cfg.get('include_private', False))
-        self.bot_name = str(self.cfg.get('bot_name', '子月') or '子月').strip() or '子月'
+        self.bot_name = str(self.cfg.get('bot_name', '') or '').strip()
         self.system_prompt = build_system_prompt(self.bot_name)
         self.rounds = self._number('batch_rounds', 20, 1, 40)
         self.delay = 60 * self._number('max_wait_minutes', 30, 1, 120)
@@ -101,6 +101,8 @@ class PadLedger(Star):
         self.db = Ledger(
             StarTools.get_data_dir(PLUGIN_NAME) / 'ledger.sqlite3',
             full_score_uid=full_score_uid,
+            fixed_profile_uid=self.cfg.get('fixed_profile_uid', ''),
+            fixed_profile=str(self.cfg.get('fixed_profile') or ''),
         )
         self.context.register_web_api(f'/{PLUGIN_NAME}/profiles/<page>', self.web_profiles_page, ['GET'], 'PAD 画像分页列表（兼容）')
         self.context.register_web_api(f'/{PLUGIN_NAME}/profiles', self.web_profiles, ['GET'], 'PAD 画像查询列表')
@@ -111,6 +113,9 @@ class PadLedger(Star):
         self.context.register_web_api(f'/{PLUGIN_NAME}/note/update', self.web_note_update, ['POST'], 'PAD 编辑单条画像')
         self.context.register_web_api(f'/{PLUGIN_NAME}/note/delete', self.web_note_delete, ['POST'], 'PAD 删除单条画像')
         self.context.register_web_api(f'/{PLUGIN_NAME}/user/score', self.web_user_score, ['POST'], 'PAD 调整用户好感度')
+        self.context.register_web_api(f'/{PLUGIN_NAME}/user/remark', self.web_user_remark, ['POST'], 'PAD 编辑后台用户备注')
+        self.context.register_web_api(f'/{PLUGIN_NAME}/user/lock', self.web_user_lock, ['POST'], 'PAD 设置用户锁')
+        self.context.register_web_api(f'/{PLUGIN_NAME}/mood/set', self.web_mood_set, ['POST'], 'PAD 调整全局心境')
         self.context.register_web_api(f'/{PLUGIN_NAME}/mood/reset', self.web_mood_reset, ['POST'], 'PAD 重置全局心境')
         if self.active:
             self.task = asyncio.create_task(self._worker())
@@ -493,6 +498,39 @@ class PadLedger(Star):
             headers=WEB_HEADERS,
         )
 
+    async def web_user_remark(self):
+        denied = self._web_guard(require_write=True)
+        if denied:
+            return denied
+        body = await _read_json_body()
+        platform, uid = body.get('platform'), body.get('uid')
+        if not all(isinstance(x, str) and 0 < len(x.strip()) <= 256 and x == x.strip()
+                   and all(32 <= ord(c) != 127 and not 0xd800 <= ord(c) <= 0xdfff for c in x) for x in (platform, uid)):
+            return json_response({'status': 'error', 'message': '无效的账号'}, status_code=400, headers=WEB_HEADERS)
+        try:
+            remark = self.db.set_remark((platform, uid), body.get('remark'))
+        except ValueError as exc:
+            return json_response({'status': 'error', 'message': str(exc)}, status_code=400, headers=WEB_HEADERS)
+        except LookupError as exc:
+            return json_response({'status': 'error', 'message': str(exc)}, status_code=409, headers=WEB_HEADERS)
+        return json_response({'status': 'ok', 'data': {'remark': remark}}, headers=WEB_HEADERS)
+
+    async def web_user_lock(self):
+        denied = self._web_guard(require_write=True)
+        if denied:
+            return denied
+        body = await _read_json_body()
+        platform, uid = body.get('platform'), body.get('uid')
+        field, locked = body.get('field'), body.get('locked')
+        if not all(isinstance(x, str) and 0 < len(x.strip()) <= 256 for x in (platform, uid)) or field not in ('score', 'profile') or type(locked) is not bool:
+            return json_response({'status': 'error', 'message': '无效的锁定参数'}, status_code=400, headers=WEB_HEADERS)
+        user = (platform.strip(), uid.strip())
+        try:
+            self.db.set_lock(user, field, locked)
+        except ValueError as exc:
+            return json_response({'status': 'error', 'message': str(exc)}, status_code=409, headers=WEB_HEADERS)
+        return json_response({'status': 'ok', 'data': {'locked': locked}}, headers=WEB_HEADERS)
+
     async def web_note_update(self):
         denied = self._web_guard(require_write=True)
         if denied:
@@ -500,9 +538,9 @@ class PadLedger(Star):
         body = await _read_json_body()
         platform = str(body.get('platform') or '').strip()
         uid = str(body.get('uid') or '').strip()
-        scope = str(body.get('scope') or '').strip()
-        if not platform or not uid or not scope:
-            return json_response({'status': 'error', 'message': '缺少平台、用户或会话标识'}, status_code=400, headers=WEB_HEADERS)
+        scope = str(body.get('scope') or 'user').strip() or 'user'
+        if not platform or not uid:
+            return json_response({'status': 'error', 'message': '缺少平台或用户标识'}, status_code=400, headers=WEB_HEADERS)
         if self.db.is_opted_out((platform, uid)):
             return json_response({'status': 'error', 'message': '该用户已退出记录'}, status_code=409, headers=WEB_HEADERS)
         profile = body.get('profile')
@@ -521,9 +559,11 @@ class PadLedger(Star):
         body = await _read_json_body()
         platform = str(body.get('platform') or '').strip()
         uid = str(body.get('uid') or '').strip()
-        scope = str(body.get('scope') or '').strip()
-        if not platform or not uid or not scope:
-            return json_response({'status': 'error', 'message': '缺少平台、用户或会话标识'}, status_code=400, headers=WEB_HEADERS)
+        scope = str(body.get('scope') or 'user').strip() or 'user'
+        if not platform or not uid:
+            return json_response({'status': 'error', 'message': '缺少平台或用户标识'}, status_code=400, headers=WEB_HEADERS)
+        if self.db.profile_locked((platform, uid)):
+            return json_response({'status': 'error', 'message': '请先解锁画像再删除'}, status_code=409, headers=WEB_HEADERS)
         deleted = self.db.delete_note(platform, uid, scope)
         return json_response({'status': 'ok', 'data': {'deleted': deleted}}, headers=WEB_HEADERS)
 
@@ -548,7 +588,20 @@ class PadLedger(Star):
         if not 0 <= score_val <= 100:
             return json_response({'status': 'error', 'message': '好感度范围须在 0～100'}, status_code=400, headers=WEB_HEADERS)
         final_score, locked = self.db.set_score(platform, uid, score_val)
+        if locked:
+            return json_response({'status': 'error', 'message': '请先解锁好感度再调分'}, status_code=409, headers=WEB_HEADERS)
         return json_response({'status': 'ok', 'data': {'score': final_score, 'locked': locked}}, headers=WEB_HEADERS)
+
+    async def web_mood_set(self):
+        denied = self._web_guard(require_write=True)
+        if denied:
+            return denied
+        body = await _read_json_body()
+        try:
+            mood_info = self.db.set_mood(*(body.get(axis) for axis in ('p', 'a', 'd')))
+        except ValueError as exc:
+            return json_response({'status': 'error', 'message': str(exc)}, status_code=400, headers=WEB_HEADERS)
+        return json_response({'status': 'ok', 'data': {'mood': mood_info['values'], 'mood_info': mood_info}}, headers=WEB_HEADERS)
 
     async def web_mood_reset(self):
         denied = self._web_guard(require_write=True)
@@ -575,13 +628,14 @@ class PadLedger(Star):
         state = '运行中' if st['active'] else ('未配置判断模型' if st['enabled'] else '未启用')
         eta = f"约 {max(1, (st['next_flush_seconds'] + 59) // 60)} 分钟后超时结算" if st['next_flush_seconds'] is not None else '队列空闲'
         err_part = f"（最近异常：{st['last_error_code']}）" if st['last_error_code'] else ''
+        pov_part = f"视角名「{st['bot_name']}」" if st['bot_name'] else '通用第一人称'
         lines = [
             f'PAD 互动账本状态：{state} · {mode}',
             f"队列：{st['queue_len']}/{st['batch_rounds']} 轮（{eta}）{' · 正在结算' if st['judging'] else ''}",
             f"批次统计：成功 {st['batches_ok']} / 影子 {st['batches_shadow']} / 失败 {st['batches_err']} / 溢出丢弃 {st['dropped']}{err_part}",
-            f"数据统计：会话画像 {stats['notes']} 条 · 用户 {stats['users']} 人 · 已退出 {stats['optout']} 人",
+            f"数据统计：用户画像 {stats['notes']} 条 · 用户 {stats['users']} 人 · 已退出 {stats['optout']} 人",
             f"当前心境：{mood['label']}（P {p:+.2f} / A {a:+.2f} / D {d:+.2f}）",
-            f"配置：私聊{'开启' if st['include_private'] else '关闭'} · 注入{'开启' if st['inject_context'] else '关闭'} · 视角名「{st['bot_name']}」",
+            f"配置：私聊{'开启' if st['include_private'] else '关闭'} · 注入{'开启' if st['inject_context'] else '关闭'} · {pov_part}",
         ]
         yield event.plain_result('\n'.join(lines))
 
