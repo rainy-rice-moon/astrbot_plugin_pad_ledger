@@ -172,10 +172,17 @@ class PadLedger(Star):
         }
 
     def _collect(self, event, kind):
+        # Wakeups can look like ordinary group/private messages, but are not user turns.
+        if getattr(event, 'event_kind', None) == 'agent_wakeup':
+            return
         if not self.active or not self.db or not getattr(event, '_has_send_oper', False):
             return
         result = event.get_result()
         if not result or result.result_content_type != kind:
+            return
+        # 4.30.3 also emits STREAMING_FINISH when a third-party runner fails.
+        # Older events return None for an unset extra.
+        if kind == ResultContentType.STREAMING_FINISH and event.get_extra('_third_party_runner_error'):
             return
         privacy = event.get_message_type().value
         if privacy not in ('GroupMessage', 'FriendMessage') or (privacy == 'FriendMessage' and not self.allow_private):
@@ -334,6 +341,8 @@ class PadLedger(Star):
 
     @filter.on_llm_request(priority=-100)
     async def inject(self, event: AstrMessageEvent, req):
+        if getattr(event, 'event_kind', None) == 'agent_wakeup':
+            return
         if not self.active or self.shadow or not self.db or not self.cfg.get('inject_context', False):
             return
         owner = self._owner(event)

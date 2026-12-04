@@ -1,7 +1,16 @@
+import argparse
+import ast
+import asyncio
+import importlib.util
 import json
 import sqlite3
+import sys
 import tempfile
+from collections import OrderedDict, deque
+from enum import Enum
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 from engine import (
     SYSTEM,
@@ -360,3 +369,137 @@ with tempfile.TemporaryDirectory() as d:
         raise AssertionError('remark accepted for opted-out account')
     db.db.close()
 print('PASS: remarks, search, account isolation, persistence, removal and opt-out')
+
+
+# Load the real plugin with small host stubs so the hook regression runs without AstrBot.
+def check_message_hooks():
+    class ResultKind(Enum):
+        LLM_RESULT = 'llm_result'
+        STREAMING_FINISH = 'streaming_finish'
+
+    def decorator(*args, **kwargs):
+        return lambda handler: handler
+
+    class Plain:
+        def __init__(self, text):
+            self.text = text
+
+    host_modules = {
+        'astrbot.api': dict(logger=SimpleNamespace()),
+        'astrbot.api.event': dict(AstrMessageEvent=object, filter=SimpleNamespace(
+            after_message_sent=decorator, on_decorating_result=decorator,
+            on_llm_request=decorator, command=decorator, permission_type=decorator,
+            PermissionType=SimpleNamespace(ADMIN='admin'),
+        )),
+        'astrbot.api.star': dict(Context=object, Star=object, StarTools=object),
+        'astrbot.api.web': dict(json_response=None, request=None),
+        'astrbot.core.message.components': dict(Plain=Plain),
+        'astrbot.core.message.message_event_result': dict(ResultContentType=ResultKind),
+        'astrbot.core.workspace': dict(API_KEY_USERNAME_PREFIX='api_key:'),
+    }
+    for key, attrs in host_modules.items():
+        module = ModuleType(key)
+        vars(module).update(attrs)
+        host_modules[key] = module
+    host_modules['_pad_smoke.engine'] = sys.modules['engine']
+    plugin_root = Path(__file__).resolve().parent
+    spec = importlib.util.spec_from_file_location('_pad_smoke.main', plugin_root / 'main.py')
+    plugin_module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, host_modules):
+        spec.loader.exec_module(plugin_module)
+
+    def event_for(chat_type, uid, text, kind, extras=None):
+        return SimpleNamespace(
+            _has_send_oper=True, get_extra=(extras or {}).get,
+            get_result=lambda: SimpleNamespace(result_content_type=kind, get_plain_text=lambda: '已回复'),
+            get_message_type=lambda: SimpleNamespace(value=chat_type),
+            get_platform_id=lambda: 'qq', get_sender_id=lambda: uid,
+            get_self_id=lambda: 'bot', get_messages=lambda: [Plain(text)],
+            unified_msg_origin=f'qq:{chat_type}:123', message_obj=SimpleNamespace(message_id=f'{uid}:{kind.value}'),
+        )
+
+    async def run(plugin):
+        for source in ('cron', 'background_task', 'plugin'):
+            for chat_type in ('GroupMessage', 'FriendMessage'):
+                for kind in ResultKind:
+                    event = event_for(chat_type, '123', '<system_reminder>任务</system_reminder>', kind)
+                    event.event_kind = 'agent_wakeup'
+                    event.source = source
+                    req = SimpleNamespace(system_prompt='原始提示词')
+                    await plugin.collect_reply(event)
+                    await plugin.collect_stream_end(event)
+                    await plugin.inject(event, req)
+                    assert not plugin.queue and not plugin.seen and not plugin.wake.is_set()
+                    assert req.system_prompt == '原始提示词'
+
+        failed_stream = event_for('GroupMessage', '123', '正常提问', ResultKind.STREAMING_FINISH,
+                                  {'_third_party_runner_error': True})
+        await plugin.collect_stream_end(failed_stream)
+        assert not plugin.queue and not plugin.seen and not plugin.wake.is_set()
+
+        # Legacy messages have no event_kind. Also test an ordinary newer event
+        # containing the same literal tag; filtering is by kind, not text.
+        for chat_type, kind, uid in (
+            ('FriendMessage', ResultKind.LLM_RESULT, '123'),
+            ('GroupMessage', ResultKind.STREAMING_FINISH, '456'),
+        ):
+            event = event_for(chat_type, uid, '<system_reminder>用户原文</system_reminder>', kind)
+            if uid == '456':
+                event.event_kind = 'message'
+            req = SimpleNamespace(system_prompt='原始提示词')
+            await plugin.collect_reply(event)
+            await plugin.collect_stream_end(event)
+            await plugin.inject(event, req)
+            assert plugin.queue[-1]['user_id'] == uid
+            assert '互动参考数据' in req.system_prompt and '既有画像' in req.system_prompt
+        assert len(plugin.queue) == len(plugin.seen) == 2
+
+    with tempfile.TemporaryDirectory() as d:
+        db = Ledger(Path(d) / 'hooks.db')
+        try:
+            for uid in ('123', '456'):
+                db.set_score('qq', uid, 73)
+                db.update_note('qq', uid, 'user', '既有画像', None)
+            plugin = plugin_module.PadLedger.__new__(plugin_module.PadLedger)
+            plugin.active, plugin.shadow, plugin.db, plugin.allow_private = True, False, db, True
+            plugin.cfg, plugin.recent_expire_days = {'inject_context': True}, 14
+            plugin.queue, plugin.seen, plugin.wake = deque(maxlen=200), OrderedDict(), asyncio.Event()
+            asyncio.run(run(plugin))
+        finally:
+            db.db.close()
+    print('PASS: wakeup collection/injection exclusion and ordinary legacy/new event controls')
+
+
+def check_view_metadata(astrbot_source):
+    import yaml
+    from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+    # Execute the upstream model verbatim, without importing and initializing the host.
+    source = astrbot_source / 'astrbot/core/message/interactive_ui.py'
+    model_tree = ast.parse(source.read_text(encoding='utf-8'))
+    view_spec = next(node for node in model_tree.body if isinstance(node, ast.ClassDef) and node.name == 'ViewSpec')
+    from typing import Literal
+
+    namespace = dict(BaseModel=BaseModel, ConfigDict=ConfigDict, Field=Field,
+                     model_validator=model_validator, Literal=Literal, Path=Path)
+    exec(compile(ast.Module(body=[view_spec], type_ignores=[]), str(source), 'exec'), namespace)
+    plugin_root = Path(__file__).resolve().parent
+    metadata = yaml.safe_load((plugin_root / 'metadata.yaml').read_text(encoding='utf-8'))
+    assert isinstance(metadata['views'], list)
+    page, = [namespace['ViewSpec'].model_validate(declaration) for declaration in metadata['views']]
+    assert metadata['astrbot_version'] == '>=4.29.4'
+    assert (page.name, page.target) == ('ledger', 'plugin_page')
+    assert page.title.strip() and page.description.strip() and not page.actions
+    assert (plugin_root / page.entry).is_file()
+    print('PASS: metadata.yaml validated by the upstream ViewSpec and ledger entry exists')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--astrbot-source', type=Path, help='AstrBot 4.30 source tree (requires PyYAML and Pydantic 2)')
+    args = parser.parse_args()
+    check_message_hooks()
+    if args.astrbot_source:
+        check_view_metadata(args.astrbot_source)
+    else:
+        print('SKIP: upstream ViewSpec validation (pass --astrbot-source to enable)')

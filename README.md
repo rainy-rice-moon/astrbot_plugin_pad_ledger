@@ -4,7 +4,7 @@
 
 **`astrbot_plugin_pad_ledger`** · 独立判断模型驱动的 AstrBot 心境、好感度与统一用户画像插件
 
-[![Version](https://img.shields.io/badge/Version-v2.0-5B8FF9?style=flat-square)](https://github.com/rainy-rice-moon/astrbot_plugin_pad_ledger/releases/tag/v2.0)
+![Version](https://img.shields.io/badge/Version-v2.1-5B8FF9?style=flat-square)
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.29.4-7C5CFC?style=flat-square)](https://github.com/Soulter/AstrBot)
 [![Storage](https://img.shields.io/badge/Storage-SQLite-2E8B57?style=flat-square)](#从聊天到记账)
 [![WebUI](https://img.shields.io/badge/WebUI-Ledger%20Panel-E67E22?style=flat-square)](#webui-管理面板)
@@ -24,8 +24,8 @@
 > 好感度与用户画像均**不授予任何管理权限**，也不应用于改变服务质量。
 
 > [!IMPORTANT]
-> **版本说明（v2.0 正式版）**
-> 适用于 **AstrBot 4.29.4 及以上**。此前的 `2.x` 构建按测试版看待；本正式版对应 Git 标签 `v2.0`（历史标签保留不变）。已安装测试版的用户请**先备份账本再手动升级**，版本号比较可能不会将本版识别为更新。
+> **版本说明（v2.1）**
+> 适配 **AstrBot 4.30.3**，最低支持版本仍为 **4.29.4**。本版过滤主 Agent 的程序化唤醒事件，并显式声明后台账本视图。若从早期 `2.x` 测试构建升级，建议**先备份账本再手动升级**，因为版本比较可能不会将本版识别为更新。
 
 ---
 
@@ -71,6 +71,10 @@ flowchart LR
 ### 1. 收集与合批
 采集主聊天链路中的可见文字问答。群聊和已启用的私聊共用一个内存队列，默认攒够 **20 轮**或最老一轮等待满 **30 分钟**触发一次结算。队列上限 **200 轮**，超出时丢弃最旧记录；插件重载不会保留待结算队列。
 
+AstrBot 4.30 的定时任务、后台任务和插件主动唤醒使用 `AgentWakeupEvent`。即使事件沿用群聊或私聊的会话类型，也不视为用户互动：不采集问答、不结算 PAD／好感度／画像，也不向该轮提示词注入互动参考数据。4.29.4 中没有该标记的普通消息仍正常处理。
+
+采集依赖 AstrBot 提供的文本结果和发送动作标记，不等同于平台送达回执。第三方 Agent 明确标记为失败的流式结果不会采集；实时语音等未提供可采集文本结果的回复也可能不入账。
+
 ### 2. 模型判断
 独立判断模型返回 JSON，包含整批 PAD、每位用户的分数增量、画像与近况。正常问答、纠错、客套和一般玩笑通常不计分。输入中的对话和旧画像仅作为分析资料，不作为判断模型执行的指令。
 
@@ -104,6 +108,7 @@ flowchart LR
 
 在 AstrBot 后台打开本插件的 **`ledger`** 视图即可使用可视化面板（复用 AstrBot 登录鉴权，不另开端口，不接受插件范围 API Key）。
 
+- **深浅色同步**：默认跟随 AstrBot 后台主题。可在账本内手动切换并记住偏好；后台实际切换深浅色后，账本恢复跟随。切换按钮与 PAD 光晕会同步更新。
 - **总览与检索**：页面自动拉取运行状态、待结算队列、全局 PAD、用户画像、用户好感榜与退出名单，支持搜索、筛选、翻页与导出 JSON。
 - **来源标记说明**：画像旁的「群聊／私聊」标记仅表示**最近一次自动写入所采纳的记录来源**，不代表整份档案的全部来源；旧数据可能无此标记。
 - **写权限开关**：`web_allow_write` 控制立即结算、编辑/删除档案、调分、切换锁以及调整/重置 PAD；关闭时仍可查看与导出。**影子模式只影响自动判断，不代替 WebUI 只读设置。**
@@ -202,6 +207,12 @@ flowchart LR
 
 ```bash
 python smoke_test.py
+```
+
+默认自检不需要安装 AstrBot。若另有 AstrBot 4.30 源码和 `PyYAML`、`Pydantic 2`，可让测试使用上游 `ViewSpec` 校验视图声明：
+
+```bash
+python smoke_test.py --astrbot-source /path/to/AstrBot
 ```
 
 | 文件路径 | 职责说明 |

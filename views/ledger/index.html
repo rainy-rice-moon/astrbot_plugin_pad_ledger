@@ -6,7 +6,9 @@
 <title>PAD 心境与互动账本</title>
 <style>
 :root {
-  color-scheme: light;
+  /* The SDK writes an inline color-scheme for the host, not the ledger override. */
+  color-scheme: var(--ledger-color-scheme) !important;
+  --ledger-color-scheme: light;
   --bg: #eef4fb;
   --bg-dot: #c3d5ea70;
   --panel: #ffffff;
@@ -49,8 +51,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
+  :root:not([data-ledger-theme], [data-theme="light"]) {
+    --ledger-color-scheme: dark;
     --bg: #0b1322;
     --bg-dot: #2b436566;
     --panel: #132034;
@@ -89,8 +91,8 @@
   }
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
+:root:is([data-ledger-theme="dark"], [data-theme="dark"]:not([data-ledger-theme])) {
+  --ledger-color-scheme: dark;
   --bg: #0b1322;
   --bg-dot: #2b436566;
   --panel: #132034;
@@ -396,9 +398,9 @@ button, input, select, textarea {
   box-shadow: 0 4px 12px var(--accent-soft);
 }
 
-:root[data-theme="dark"] .btn.primary { color: #071222; }
+:root:is([data-ledger-theme="dark"], [data-theme="dark"]:not([data-ledger-theme])) .btn.primary { color: #071222; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .btn.primary { color: #071222; }
+  :root:not([data-ledger-theme], [data-theme="light"]) .btn.primary { color: #071222; }
 }
 
 .btn.primary:hover:not(:disabled) {
@@ -426,7 +428,9 @@ button, input, select, textarea {
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-theme="dark"] .btn.primary .btn-badge { background: rgba(7, 18, 34, .2); }
+:root:is([data-ledger-theme="dark"], [data-theme="dark"]:not([data-ledger-theme])) .btn.primary .btn-badge {
+  background: rgba(7, 18, 34, .2);
+}
 
 .spin { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -2075,37 +2079,79 @@ let editingScoreUser = null;
 let confirmAction = null;
 
 /* ── Theme Toggle ─────────────────────────────────────────────────────── */
-function isDarkActive() {
-  const explicit = document.documentElement.getAttribute('data-theme');
-  if (explicit === 'dark') return true;
-  if (explicit === 'light') return false;
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+const THEME_KEY = 'pad_ledger_theme';
+const themeRoot = document.documentElement;
+const systemTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+let hostTheme = null;
+let manualTheme = null;
+let activeTheme = null;
+
+function normalizeTheme(value) {
+  return value === 'light' || value === 'dark' ? value : null;
 }
 
-function updateThemeButton() {
+function isDarkActive() {
+  return activeTheme === 'dark';
+}
+
+function syncTheme() {
+  const next = manualTheme || hostTheme || (systemTheme?.matches ? 'dark' : 'light');
+  if (next === activeTheme) return;
+  activeTheme = next;
+  // The bridge owns data-theme and can rewrite it even on unrelated context updates.
+  themeRoot.setAttribute('data-ledger-theme', next);
   const btn = el('btn-theme');
   const dark = isDarkActive();
   btn.replaceChildren(makeIcon(dark ? 'sun' : 'moon', 'ico'));
   btn.title = dark ? '切换到浅色模式' : '切换到深色模式';
   btn.setAttribute('aria-label', btn.title);
+  if (displayedMood) applyMoodAura(...displayedMood);
+}
+
+function acceptHostTheme(next) {
+  if (!next || next === hostTheme) return;
+  // The first host value establishes a baseline; only a real host switch ends an override.
+  if (hostTheme && manualTheme) {
+    manualTheme = null;
+    try { localStorage.removeItem(THEME_KEY); } catch (_) {}
+  }
+  hostTheme = next;
+  syncTheme();
+}
+
+function themeFromContext(context) {
+  if (typeof context?.isDark === 'boolean') return context.isDark ? 'dark' : 'light';
+  return null;
 }
 
 function initTheme() {
-  try {
-    const saved = localStorage.getItem('pad_ledger_theme');
-    if (saved === 'light' || saved === 'dark') {
-      document.documentElement.setAttribute('data-theme', saved);
+  try { manualTheme = normalizeTheme(localStorage.getItem(THEME_KEY)); } catch (_) {}
+  const bridge = getBridge();
+  const readRootTheme = () => normalizeTheme(themeRoot.getAttribute('data-theme'));
+  hostTheme = themeFromContext(bridge?.getContext?.()) || readRootTheme();
+  if (typeof bridge?.onContext === 'function') {
+    bridge.onContext(context => acceptHostTheme(themeFromContext(context) || readRootTheme()));
+  } else {
+    // Older pages/SDKs may expose the host theme only on the root element.
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(() => acceptHostTheme(readRootTheme()))
+        .observe(themeRoot, { attributes: true, attributeFilter: ['data-theme'] });
     }
-  } catch (_) {}
-  updateThemeButton();
+    if (!hostTheme && typeof bridge?.ready === 'function') {
+      Promise.resolve(bridge.ready()).then(context => {
+        if (!hostTheme) acceptHostTheme(themeFromContext(context));
+      }).catch(() => {});
+    }
+  }
+  if (systemTheme?.addEventListener) systemTheme.addEventListener('change', syncTheme);
+  else systemTheme?.addListener?.(syncTheme);
+  syncTheme();
 }
 
 el('btn-theme').onclick = () => {
-  const next = isDarkActive() ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', next);
-  try { localStorage.setItem('pad_ledger_theme', next); } catch (_) {}
-  updateThemeButton();
-  if (displayedMood) applyMoodAura(displayedMood[0], displayedMood[1], displayedMood[2]);
+  manualTheme = isDarkActive() ? 'light' : 'dark';
+  try { localStorage.setItem(THEME_KEY, manualTheme); } catch (_) {}
+  syncTheme();
 };
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */
@@ -3458,10 +3504,10 @@ document.addEventListener('keydown', e => {
 });
 
 function start() {
-  initTheme();
   updateTabUI();
   setTimeout(() => { void load(true); }, 0);
 }
+initTheme();
 if (document.readyState === 'complete') start();
 else window.addEventListener('load', start, { once: true });
 </script>
