@@ -384,8 +384,19 @@ def check_message_hooks():
         def __init__(self, text):
             self.text = text
 
+    class TextPart:
+        def __init__(self, text):
+            self.type = 'text'
+            self.text = text
+            self._no_save = False
+
+        def mark_as_temp(self):
+            self._no_save = True
+            return self
+
     host_modules = {
         'astrbot.api': dict(logger=SimpleNamespace()),
+        'astrbot.api.agents': dict(TextPart=TextPart),
         'astrbot.api.event': dict(AstrMessageEvent=object, filter=SimpleNamespace(
             after_message_sent=decorator, on_decorating_result=decorator,
             on_llm_request=decorator, command=decorator, permission_type=decorator,
@@ -425,12 +436,13 @@ def check_message_hooks():
                     event = event_for(chat_type, '123', '<system_reminder>任务</system_reminder>', kind)
                     event.event_kind = 'agent_wakeup'
                     event.source = source
-                    req = SimpleNamespace(system_prompt='原始提示词')
+                    req = SimpleNamespace(system_prompt='原始提示词', extra_user_content_parts=[])
                     await plugin.collect_reply(event)
                     await plugin.collect_stream_end(event)
                     await plugin.inject(event, req)
                     assert not plugin.queue and not plugin.seen and not plugin.wake.is_set()
                     assert req.system_prompt == '原始提示词'
+                    assert req.extra_user_content_parts == []
 
         failed_stream = event_for('GroupMessage', '123', '正常提问', ResultKind.STREAMING_FINISH,
                                   {'_third_party_runner_error': True})
@@ -446,12 +458,23 @@ def check_message_hooks():
             event = event_for(chat_type, uid, '<system_reminder>用户原文</system_reminder>', kind)
             if uid == '456':
                 event.event_kind = 'message'
-            req = SimpleNamespace(system_prompt='原始提示词')
+            req = SimpleNamespace(system_prompt='原始提示词', extra_user_content_parts=[])
             await plugin.collect_reply(event)
             await plugin.collect_stream_end(event)
             await plugin.inject(event, req)
+            await plugin.inject(event, req)  # Re-entry should replace rather than duplicate.
             assert plugin.queue[-1]['user_id'] == uid
-            assert '互动参考数据' in req.system_prompt and '既有画像' in req.system_prompt
+            assert req.system_prompt == '原始提示词'
+            assert len(req.extra_user_content_parts) == 1
+            injected = req.extra_user_content_parts[0]
+            assert isinstance(injected, TextPart) and injected._no_save is True
+            assert '互动参考数据' in injected.text and '既有画像' in injected.text
+
+        # Legacy request objects without extra_user_content_parts fall back to system_prompt.
+        legacy_event = event_for('GroupMessage', '456', '旧接口兼容', ResultKind.LLM_RESULT)
+        legacy_req = SimpleNamespace(system_prompt='原始提示词')
+        await plugin.inject(legacy_event, legacy_req)
+        assert '互动参考数据' in legacy_req.system_prompt and '既有画像' in legacy_req.system_prompt
         assert len(plugin.queue) == len(plugin.seen) == 2
 
     with tempfile.TemporaryDirectory() as d:

@@ -4,7 +4,7 @@
 
 **`astrbot_plugin_pad_ledger`** · 独立判断模型驱动的 AstrBot 心境、好感度与统一用户画像插件
 
-![Version](https://img.shields.io/badge/Version-v2.1-5B8FF9?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v2.2-5B8FF9?style=flat-square)
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.29.4-7C5CFC?style=flat-square)](https://github.com/Soulter/AstrBot)
 [![Storage](https://img.shields.io/badge/Storage-SQLite-2E8B57?style=flat-square)](#从聊天到记账)
 [![WebUI](https://img.shields.io/badge/WebUI-Ledger%20Panel-E67E22?style=flat-square)](#webui-管理面板)
@@ -24,8 +24,8 @@
 > 好感度与用户画像均**不授予任何管理权限**，也不应用于改变服务质量。
 
 > [!IMPORTANT]
-> **版本说明（v2.1）**
-> 适配 **AstrBot 4.30.3**，最低支持版本仍为 **4.29.4**。本版过滤主 Agent 的程序化唤醒事件，并显式声明后台账本视图。若从早期 `2.x` 测试构建升级，建议**先备份账本再手动升级**，因为版本比较可能不会将本版识别为更新。
+> **版本说明（v2.2）**
+> 适配 **AstrBot 4.30+**（最低支持 **4.29.4**）。本版将互动参考数据的注入位置从 `req.system_prompt` 迁移至本轮临时用户内容块 `req.extra_user_content_parts`（`TextPart.mark_as_temp()`），保持系统提示词完全静态以保护多轮对话的前缀缓存命中，同时避免过期 PAD／好感度快照写入长期聊天历史。若从早期 `2.x` 测试构建升级，建议**先备份账本再手动升级**。
 
 ---
 
@@ -65,7 +65,7 @@ flowchart LR
     A["1. 收集与合批<br/>内存队列 · 默认20轮/30分钟"] --> B["2. 独立模型判断<br/>返回 JSON（PAD/分差/画像/近况）"]
     B --> C["3. 证据与防注入校验<br/>核对消息编号与归属 · 90s超时重试1次"]
     C --> D["4. SQLite 事务入账<br/>按批次去重 · 日加分上限+3 · PAD衰减融合"]
-    D -. "关闭影子模式且开启 inject_context" .-> E["5. 系统提示词注入<br/>追加至 system_prompt 末尾"]
+    D -. "关闭影子模式且开启 inject_context" .-> E["5. 临时上下文注入<br/>追加至本轮 extra_user_content_parts"]
 ```
 
 ### 1. 收集与合批
@@ -90,14 +90,15 @@ AstrBot 4.30 的定时任务、后台任务和插件主动唤醒使用 `AgentWak
 
 ### 5. 提示词注入
 
-启用分析、关闭影子模式并开启 `inject_context` 后，插件会在 `on_llm_request` 阶段将全局 PAD、当前用户好感度及其统一画像与有效近况追加到 `req.system_prompt` 末尾，不改写用户消息：
+启用分析、关闭影子模式并开启 `inject_context` 后，插件会在 `on_llm_request` 阶段将全局 PAD、当前用户好感度及其统一画像与有效近况以**临时用户内容块**（`TextPart(...).mark_as_temp()`）追加到 `req.extra_user_content_parts` 末尾，**不再改写 `req.system_prompt`**，也不会写入后续恢复的聊天历史：
 
 ```text
-原系统提示词  ──▶  互动参考数据  ──▶  聊天历史  ──▶  本轮用户消息
+原系统提示词（静态可缓存）  ──▶  聊天历史（前缀稳定）  ──▶  本轮用户消息 + 临时互动参考数据
 ```
 
-- 注入时 PAD 按 `0.05` 量化；空画像与过期近况不发送；所有数据均为默认值时跳过注入。
-- 动态系统提示词可能降低提示词缓存命中率，注入数据也可能进入请求追踪日志。
+- 注入时 PAD 按 `0.05` 量化；空画像与过期近况不发送；所有数据均为默认值时跳过注入；同轮重复触发钩子时自动去重。
+- 保持 `system_prompt` 静态可显著提升群聊切换发言者与多轮对话时的 LLM 前缀缓存命中率（若运行环境不支持 `extra_user_content_parts`，自动回退至 `req.system_prompt`）。
+- 注入数据仍可能进入请求追踪日志或原始事件记录。
 
 > [!WARNING]
 > 开启私聊采集（`include_private`）后，**私聊中产生的用户画像或近况可能在群聊回复时被引用**，请提前确认隐私预期。
